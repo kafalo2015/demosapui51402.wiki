@@ -1,0 +1,162 @@
+```**# 16/01/2026**```
+
+GET_MOTIFS_NONCHARGEMENT
+
+      METHOD get_motifs_nonchargement.
+
+  DATA: lv_numtransport_out TYPE tknum, "$02++
+* Initialisation
+        lv_cptfca               TYPE i ,                             " Compteur UMs en faux camion
+        lv_nb_um_ch         TYPE int2,                        "Nombre UMS chargées
+        lv_nb_um_ac         TYPE int2.
+
+        CLEAR lv_cptfca.
+
+        TRY.
+            gv_numtransport = i_numtransport.
+
+
+*--------------------- CONTRôLE PRE-CHARGEMENT CODE REMIS DANS LE POST de l'API BEGIN puis remis dans l'application SAPUI5 [Bouton chargement désactivé si le pré-requis est KO-----------------------------------------------------------------
+
+
+
+*---------------------CODE REMIS DANS LE POST de l'API END-----------------------------------------------------------------
+
+* Saisie des motifs de non chargement  => Cette méthode renvoie l'ensemble des postes non chargés -> Un motif de non chargement doit être renseigné pour chaque poste non chargé
+            me->saisie_motifs( EXPORTING iv_tknum = i_numtransport
+                                            IMPORTING et_motnch = et_motnch          ).
+* Alimentation de la table des libellés -> Alimente  dans application UI5 la boîte déroulante de saisie des motifs de non chargement
+          SELECT * FROM zpcf_codlib INTO TABLE et_codlib WHERE zcdope = 'MNC'     "Motifs de non chargement
+           ORDER BY zcdlib .
+
+        CATCH zcx_chargement_cam INTO DATA(lo_cx_chargement).
+                  RAISE EXCEPTION TYPE zcx_chargement_cam
+                EXPORTING
+                  textid                         =  lo_cx_chargement->textid
+                  action                         = lo_cx_chargement->action
+                  type_message            = lo_cx_chargement->type_message
+                  save_log                     = lo_cx_chargement->save_log
+                  ws_notification          =  lo_cx_chargement->ws_notification
+                  numtransport            = lo_cx_chargement->numtransport
+                  emplacement_charg =  lo_cx_chargement->emplacement_charg.
+
+
+        ENDTRY.
+      ENDMETHOD.
+
+
+SAISIE_MOTIFS
+
+  method SAISIE_MOTIFS.
+* Postes non chargés
+DATA lt_pstnch TYPE TABLE OF zpcf_cha_pstnch. " Table des postes non chargés
+DATA ls_motnch TYPE ty_motnch.
+*DATA lt_motnch TYPE TABLE OF ty_motnch.
+
+      REFRESH: lt_pstnch.
+
+* Alimentation de la table des postes non chargés
+  CALL FUNCTION 'Z_PCF_CHA_PSTNCH_CAL'
+    EXPORTING
+      i_numtra                = iv_tknum
+    TABLES
+      t_pstnch                = lt_pstnch
+    EXCEPTIONS
+      numero_transport_absent = 1
+      OTHERS                  = 2.
+
+* Lecture des postes non chargées pour saisie motif
+  LOOP AT lt_pstnch ASSIGNING FIELD-SYMBOL(<fs_pstnch>).
+.
+    APPEND ls_motnch TO et_motnch.
+  ENDLOOP.
+
+  endmethod.
+
+
+VALID_CHARGEMENT
+*--------------------------------------------------------------------------------------------------------------
+*      --------------------------METHODE DE VALIDATION DU CHARGEMENT--------------------------
+*      STEP1 : Pré-requis -> Une um chargée et faux camions vides
+*      STEP2 : Enregistrement des motifs de chargement
+*      STEP3:  Validation du chargement
+*--------------------------------------------------------------------------------------------------------------
+  method VALID_CHARGEMENT.
+*--------------------------------------------------------------------------------------------------------------
+*TODO => La deuxième partie du code est à remettre dans une méthode valid_chargement
+*--------------------------------------------------------------------------------------------------------------
+DATA: ls_zpcf_lm05_rel TYPE zpcf_lm05_rel,
+         lv_cptfca               TYPE i ,                             " Compteur UMs en faux camion
+         lv_nb_um_ch         TYPE int2,                          "Nombre UMS chargées
+         lv_nb_um_ac         TYPE int2.
+*----------------------------------------------------------------------------------------------------------------------------------------------------------
+* BEGIN STEP1 Pré-requis -> Au moins une um chargée et faux camion vide -> Plus nécessaire les contôles sont faits dans l'application UI5
+*-------------------------------------------------------------------------------------------------------------------------------------------------------------
+*--------------------------------------------------------------------------------------------------------------
+* END STEP1 Pré-requis -> Au moins une um chargée et faux camion vide
+*--------------------------------------------------------------------------------------------------------------
+
+*--------------------------------------------------------------------------------------------------------------
+* BEGIN STEP2 Enregistrement des motifs de non chargement
+*--------------------------------------------------------------------------------------------------------------
+*  Mise à jour de la table zpcf_lm05_rel
+  DELETE FROM zpcf_lm05_rel WHERE tknum = i_numtransport.      "TODO LOT13 Vérifier ce que fait cette instruction dans le pg de pistole
+  COMMIT WORK AND WAIT.
+  LOOP AT it_motifnch[] ASSIGNING FIELD-SYMBOL(<motifnch>).
+    CLEAR ls_zpcf_lm05_rel.
+    ls_zpcf_lm05_rel-mandt = sy-mandt.
+    ls_zpcf_lm05_rel-tknum = <motifnch>-numtra.
+    ls_zpcf_lm05_rel-vbeln = <motifnch>-numliv.
+    ls_zpcf_lm05_rel-posnr = <motifnch>-pstliv.
+    ls_zpcf_lm05_rel-aenam = sy-uname.
+    ls_zpcf_lm05_rel-aedat = sy-datum.
+    ls_zpcf_lm05_rel-aezet = sy-uzeit.
+    ls_zpcf_lm05_rel-zmotif = <motifnch>-codmot.
+    ls_zpcf_lm05_rel-zdesig = <motifnch>-libmot.
+    MODIFY zpcf_lm05_rel FROM ls_zpcf_lm05_rel.
+    COMMIT WORK AND WAIT.
+  ENDLOOP.
+*--------------------------------------------------------------------------------------------------------------
+* END STEP2 Enregistrement des motifs de non chargement
+*--------------------------------------------------------------------------------------------------------------
+
+*--------------------------------------------------------------------------------------------------------------
+* BEGIN STEP 3 Validation du chargement
+*--------------------------------------------------------------------------------------------------------------
+* Suppression du statut fin de chargement dans le transport si existant
+* Recherche point de planification du transport paramétré
+SELECT SINGLE valalp INTO @DATA(lv_pnttra) FROM zpcf_cha_divers
+   WHERE grppar = 'VALDEF' AND nompar = 'PNTTRA'.
+IF lv_pnttra IS INITIAL.
+**  PERFORM affi_msg USING 'E' 'Le point de planification du transport n''est pas paramétré pour ce programme' gs_varmsg CHANGING gv_msgmsg gv_conmsg.
+ENDIF.
+
+  SELECT SINGLE * FROM vttk
+                              INTO @DATA(ls_vttk)
+                              WHERE tknum = @i_numtransport  AND tplst = @lv_pnttra.
+  IF ls_vttk-dalen IS NOT INITIAL.
+    me->updt_statut_chargement( EXPORTING iv_num_trsp  = i_numtransport
+                                                                                iv_statut = 'E'
+                                                                                iv_action = 'D'  ).
+     ENDIF.
+
+* Mise à jour du statut fin de chargement dans le transport
+ me->updt_statut_chargement( EXPORTING  iv_num_trsp  = i_numtransport
+                                                                             iv_statut = 'E'
+                                                                             iv_action = 'C'  ).
+
+ MESSAGE i036(zcharg_trsp) WITH i_numtransport i_quai1 INTO DATA(lv_exception_text).
+
+  me->send_amc_message_producer_text(
+            i_tknum            = i_numtransport
+            i_quai1             = i_quai1
+            i_codum           =  ''
+            i_msg_type        = 'I'
+            i_action             = 'finchargement'
+            i_exception_txt = lv_exception_text        ).
+*--------------------------------------------------------------------------------------------------------------
+* END STEP3 Validation du chargement
+*--------------------------------------------------------------------------------------------------------------
+  endmethod.
+
+
