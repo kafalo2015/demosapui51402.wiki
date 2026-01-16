@@ -1,0 +1,135 @@
+#  16/01/2025
+  ## IF_REST_RESOURCE~GET
+
+
+### METHOD if_rest_resource~get.
+*CALL METHOD SUPER->IF_REST_RESOURCE~GET
+
+    TYPES:
+      BEGIN OF ty_finchargement,
+        tknum           TYPE tknum,
+        quai1           TYPE zpcf_quai1,
+        t_motif_nocharg TYPE zcl_pcf_charge_cam=>tt_motnch,
+        t_codelib       TYPE zpcf_codlib_tt,
+        result          TYPE string,
+      END OF ty_finchargement.
+
+    DATA: ls_finchargement   TYPE ty_finchargement.
+
+    ls_finchargement-tknum   =  mo_request->get_header_field( EXPORTING iv_name = 'tknum').
+    ls_finchargement-quai1    =  mo_request->get_header_field( EXPORTING iv_name = 'quai1').
+
+    TRY.
+        ls_finchargement-quai1 =  |{ ls_finchargement-quai1  CASE = UPPER }|  .
+*           lv_emplac = 'QU' &&  ls_chargement-quai1.
+        DATA(lo_zcl_pcf_charge_cam) = NEW zcl_pcf_charge_cam( ).
+        lo_zcl_pcf_charge_cam->get_motifs_nonchargement( EXPORTING  i_numtransport =  ls_finchargement-tknum
+                                                                                                                     i_quai1               = ls_finchargement-quai1
+                                                                                                      IMPORTING et_motnch         = ls_finchargement-t_motif_nocharg
+                                                                                                                          et_codlib            = ls_finchargement-t_codelib              ).
+        DATA(lo_entity) = mo_response->create_entity( ).
+        lo_entity = mo_response->create_entity( ).
+        lo_entity->set_content_type( if_rest_media_type=>gc_appl_json ).
+        ls_finchargement-quai1 =  |{ ls_finchargement-quai1  CASE = LOWER }|  .
+        lo_entity->set_string_data( /ui2/cl_json=>serialize( data = ls_finchargement  pretty_name = /ui2/cl_json=>pretty_mode-camel_case ) ).
+        mo_response->set_status( cl_rest_status_code=>gc_success_ok ).
+      CATCH zcx_chargement_cam INTO DATA(lo_cx_chargement).
+        lo_zcl_pcf_charge_cam->send_amc_message_producer_text(
+                     i_tknum            =  lo_cx_chargement->numtransport
+                     i_quai1            =  lo_cx_chargement->quai1
+                     i_codum            = ''
+                     i_msg_type         = lo_cx_chargement->type_message
+                     i_action           = lo_cx_chargement->action
+                     i_exception_txt =   lo_cx_chargement->get_text( )     ).
+        ls_finchargement-result = lo_cx_chargement->get_text( ).
+        lo_entity = mo_response->create_entity( ).
+        lo_entity->set_content_type( if_rest_media_type=>gc_appl_json ).
+        lo_entity->set_string_data( /ui2/cl_json=>serialize( ls_finchargement ) ).
+        mo_response->set_status( cl_rest_status_code=>gc_success_ok ).  "
+    ENDTRY.
+
+  ENDMETHOD.
+
+## IF_REST_RESOURCE~POST
+
+ ###  METHOD if_rest_resource~post.
+*CALL METHOD SUPER->IF_REST_RESOURCE~POST
+*  EXPORTING
+*    IO_ENTITY =
+*    .
+    TYPES:
+      BEGIN OF ty_finchargement,                                                              "Structure pour entrées/sorties API
+        tknum                   TYPE tknum,
+        quai1                    TYPE zpcf_quai1,
+        t_motif_nocharg  TYPE zcl_pcf_charge_cam=>tt_motnch,
+        request_body      TYPE string,                                                             "Contient le body de la requête en version stringifiée
+        result                   TYPE string,
+      END OF ty_finchargement.
+
+    DATA: ls_finchargement   TYPE ty_finchargement.                            "Variable pour entrées/sorties
+
+*------------------------------------BEGIN Récupération du quai et numéro de transport dans le header de la requête -----------------------------
+    ls_finchargement-tknum   =  mo_request->get_header_field( EXPORTING iv_name = 'tknum').
+    ls_finchargement-quai1    =  mo_request->get_header_field( EXPORTING iv_name = 'quai1').
+*------------------------------------END Récupération du quai et numéro de transport dans le header de la requête -----------------------------
+
+*------------------------------------BEGIN Récupération de la liste des motifs de chargement dans le body de la requête -----------------------------
+   ls_finchargement-request_body =  mo_request->get_entity( )->get_string_data( ).
+   /ui2/cl_json=>deserialize( EXPORTING json =  ls_finchargement-request_body
+                                            CHANGING DATA = ls_finchargement-t_motif_nocharg   ).
+*------------------------------------END Récupération de la liste des motifs de chargement dans le body de la requête -----------------------------
+
+*---------------------------------------------------------------------------------------------------------------------------------------------------------
+*     BEGIN  PRECONDTION1 Génerer une erreur si un motif de non chargement n' pas été renseigné pour un poste non chargé
+*---------------------------------------------------------------------------------------------------------------------------------------------------------
+* La fin de chargement se déroule dans l'une ou l'autre des conditions suivantes (coder dans PRECONDTION1)
+*1) Pas de motits de non chargement.- >L'ensemble des postes ont été chargés ->  La fin de chargment est possible
+*2) Motifs de non chargement -> La fin de chargement est possible uniquement si l'ensemble des motifs de non chargement est saisit
+    LOOP AT ls_finchargement-t_motif_nocharg[] ASSIGNING FIELD-SYMBOL(<motif>).
+    IF  <motif>-codmot IS INITIAL.
+               RAISE EXCEPTION TYPE zcx_chargement_cam
+                    EXPORTING
+                      textid                         = zcx_chargement_cam=>zcx_chargement_fin_motif_nch
+                      type_message            = 'E'
+                      action                        = 'finchargement'
+                      save_log                    = ''
+                      ws_notification          = 'X'
+                      numtransport             =  ls_finchargement-tknum
+                      emplacement_charg  =  ls_finchargement-quai1 .
+      ENDIF.
+    ENDLOOP.
+*---------------------------------------------------------------------------------------------------------------------------------------------------------
+*     BEGIN  PRECONDTION1 Génerer une erreur si un motif de non chargment n' pas été renseigné
+*----------------------------------------------------------------------------------------------------------------------------------------------------------
+
+* ------------------------------------BEGIN Appel de la classe métier de fin de chargement ------------------------------------------------------------
+   TRY.
+  DATA(lo_zcl_pcf_charge_cam) = NEW zcl_pcf_charge_cam( ).
+  lo_zcl_pcf_charge_cam->valid_chargement(           EXPORTING  i_numtransport = ls_finchargement-tknum
+                                                                                                          i_quai1               = ls_finchargement-quai1
+                                                                                                          it_motifnch         = ls_finchargement-t_motif_nocharg[] ).
+*  *------------------------------------END Appel de la classe métier de fin de chargement --------------------------------------------------------------
+
+    DATA(lo_entity) = mo_response->create_entity( ).                                "TODO->Faire une fonction pour la création de l'entité de réponse
+    lo_entity->set_content_type( if_rest_media_type=>gc_appl_json ).
+    MESSAGE i036(zcharg_trsp) WITH  ls_finchargement-tknum   ls_finchargement-quai1 INTO ls_finchargement-result .
+    lo_entity->set_string_data(   /ui2/cl_json=>serialize( data = ls_finchargement  pretty_name = /ui2/cl_json=>pretty_mode-camel_case ) ).
+    mo_response->set_status( cl_rest_status_code=>gc_success_ok ).
+
+     CATCH zcx_chargement_cam INTO DATA(lo_cx_chargement).
+                   ls_finchargement-result = lo_cx_chargement->get_text( ).
+                    lo_zcl_pcf_charge_cam->send_amc_message_producer_text(
+                                 i_tknum            =  lo_cx_chargement->numtransport
+                                 i_quai1             =  lo_cx_chargement->quai1
+                                 i_codum           =  lo_cx_chargement->codum
+                                 i_msg_type       =  lo_cx_chargement->type_message
+                                 i_action            =  lo_cx_chargement->action
+                                 i_exception_txt =  lo_cx_chargement->get_text( )     ).
+
+                   lo_entity = mo_response->create_entity( ).
+                   lo_entity->set_content_type( if_rest_media_type=>gc_appl_json ).
+                   lo_entity->set_string_data( /ui2/cl_json=>serialize( data = ls_finchargement  pretty_name = /ui2/cl_json=>pretty_mode-camel_case ) ).
+                   mo_response->set_status( cl_rest_status_code=>gc_client_error_precond_failed ).  "TODO LOt13-> Voir si c'est le statut adapté
+      ENDTRY.
+
+  ENDMETHOD.
